@@ -1,16 +1,34 @@
 # AGY Audio Captioner Tool
 
-用本机 Antigravity CLI（`agy`）批量标注音频。每行输入自带音频路径和 Prompt，一轮共用一份输出 Schema。示例生成音频转写和 caption，也可以换成 NV 标签等其他字段。
+把这个仓库和标注需求交给你的 Agent。它可以按 [AGENTS.md](AGENTS.md) 检查环境，把音频整理成输入清单，先试一包，再启动和续跑标注。
 
-想手动跑通一条、查看 AGY 事件，或把调用接进自己的脚本，可以从 [完整音频标注教程](docs/agy-audio-caption-tutorial.md) 开始。下面的快速上手使用仓库里的批跑工具。
+## 交给 Agent
 
-## 五条快速上手
+> 在这台 Linux 机器上，用本仓库处理 `/path/to/audio/` 下的 WAV 和 FLAC。逐字转写到 `text`，用一句英文描述主要声音和背景声到 `caption`。结果写到 `/path/to/labels/results.jsonl`。先试跑 5 条，结果校验通过后继续，支持断点续跑。已有 AGY 登录就复用，需要交互登录时叫我。
 
-环境需要 Python 3.10+、Git、可运行的 `agy` 和 AGY 的文件登录状态。以下命令从仓库根目录运行。
+给出**音频目录或清单、希望标什么、结果写到哪**就可以开始。Agent 根据需求准备每条音频的 Prompt 和本轮的 JSON Schema。已有标签集、示例或抽样范围也可以一并给它。
+
+## 工作原理
+
+外层 Agent 负责把你的需求整理成任务。`run.py` 把任务分包，每包启动一次非交互 `agy` 请求，并加载精简的 [`lean-read`](lean-read.md)。`read_file` 将本包音频交给模型，`finish` 用来产出符合 Schema 的结构化结果。Runner 核对返回字段和包内 ID，再映射回源 ID、写入 JSONL。重跑时按成功 ID 跳过；每批最多 5,000 条，批末清理本地会话状态。想手动跑一次或查看 AGY 事件，见 [完整音频标注教程](docs/agy-audio-caption-tutorial.md)。
+
+## 安装
+
+1. **准备工具。** 在执行标注的 Linux 机器上确认 `python3 --version` 为 3.10 或更新，`git --version` 和 `agy --version` 都可运行。缺少 `agy` 时，按 [Antigravity 官方安装说明](https://antigravity.google/docs/cli-getting-started/) 运行 Linux 安装命令 `curl -fsSL https://antigravity.google/cli/install.sh | bash`。如果当前终端找不到新装的 `agy`，执行 `export PATH="$HOME/.local/bin:$PATH"` 后再检查版本。
+2. **准备登录。** 有可用的 AGY 文件登录时直接复用。首次在 Linux 终端准备文件登录时运行 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`，按界面指引完成登录。使用独立 profile 时，运行 `run.py` 加 `--agy-home <已登录的 HOME>`。详见 [运行与排障](docs/operations.md)。
+3. **安装 Runner 依赖。** 在仓库根目录执行以下命令。`--help` 能列出选项即完成这一步。
 
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python run.py --help
+```
+
+## 用 5 条示例验证安装
+
+以下命令从仓库根目录运行，生成 5 条合成音频和对应清单，再发一包标注请求。
+
+```bash
 .venv/bin/python examples/audio-caption/make_demo.py
 .venv/bin/python run.py \
   --input examples/audio-caption/generated/input.jsonl \
@@ -19,7 +37,7 @@ python3 -m venv .venv
   --limit 5
 ```
 
-示例会生成五个短音频。成功后，重跑同一命令会显示 `pending: 0`。如果登录状态保存在另一个目录，给命令加 `--agy-home <已登录的 HOME>`。
+确认 `results.jsonl` 有 5 条 `status: ok`。重跑同一条 `run.py` 命令应显示 `pending: 0`。
 
 ## 接入自己的数据
 
