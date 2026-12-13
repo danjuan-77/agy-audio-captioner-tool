@@ -20,6 +20,8 @@ Gemini 4 能直接听音频，适合转写、声音描述和事件标注。批�
 
 Runner 按 Schema 和包内 ID 校验结果，再映射回源 ID、写入 JSONL。重跑时按成功 ID 跳过。每批最多 5,000 条，批末清理本地会话状态。
 
+批跑时用中性音频路径，避免源文件名或目录名提示标签。一次请求可装多条音频，分摊固定的 Prompt 和启动开销。扩量前用同一批样本对照单条和多条的标注质量。见 [路径盲化和打包验证](docs/operations.md#路径盲化和打包验证)。
+
 ## 安装
 
 1. **准备工具。** 在执行标注的 Linux 机器上确认 `python3 --version` 为 3.10 或更新，`git --version` 和 `agy --version` 都可运行。缺少 `agy` 时，按 [Antigravity 官方安装说明](https://antigravity.google/docs/cli-getting-started/) 运行 Linux 安装命令 `curl -fsSL https://antigravity.google/cli/install.sh | bash`。如果当前终端找不到新装的 `agy`，执行 `export PATH="$HOME/.local/bin:$PATH"` 后再检查版本。

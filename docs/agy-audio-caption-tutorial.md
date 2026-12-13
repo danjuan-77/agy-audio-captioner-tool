@@ -155,6 +155,17 @@ AGY 先把 Prompt 和路径交给模型，模型调用 `read_file` 后，AGY 再
 
 ## 6. 扩展到批量数据
 
+自己封装 `agy` 时，可以在中性的工作目录里把真实音频链接成 `c1.wav`，然后在请求的 `path` 中填写链接的绝对路径。
+
+```bash
+source_audio=/path/to/source.wav
+pack_dir=$(mktemp -d "$PWD/audio/pack-XXXXXXXX")
+ln -s -- "$source_audio" "$pack_dir/c1.wav"
+printf '%s\n' "$pack_dir/c1.wav"
+```
+
+源路径留在调用侧。请求结束后回收本包临时目录。软链接的读取权限和路径盲化范围见 [路径盲化和打包验证](operations.md#路径盲化和打包验证)。仓库自带的 Runner 会自动为每条音频创建中性文件名的临时副本。
+
 手动验证通过后，可以用仓库里的 `run.py` 跑同一套标注。把第 3 节的 Schema 保存为 `schema.json`，将第 4 节的字段要求写入每条音频自己的 `prompt`。Runner 准备 `read_file` 指示、音频路径和包内 ID，并将结果映射回源 ID。
 
 ```jsonl
@@ -171,7 +182,7 @@ AGY 先把 Prompt 和路径交给模型，模型调用 `read_file` 后，AGY 再
   --pack-size 5 --workers 8 --timeout 300 --limit 5
 ```
 
-一次独立 AGY 请求处理一包。并发数按请求计，落盘和续跑按源 ID 计。新任务先核对一包的输出，再用正式环境测目标并发。例如，每包 5 条、8 并发时，一轮满包需要 40 条。批跑的登录配置、失败拆包和断点续跑见 [运行与排障](operations.md)。
+一次独立 AGY 请求可处理一包音频，摊薄固定的 Prompt token 和启动开销。并发数按请求计，落盘和续跑按源 ID 计。先对照单条和多条的标注质量，再用正式环境测目标并发。例如，每包 5 条、8 并发时，一轮满包需要 40 条。批跑的登录配置、失败拆包和断点续跑见 [运行与排障](operations.md)。
 
 ## 7. 每批最多 5,000 条，结束后清理 AGY 本地状态
 
