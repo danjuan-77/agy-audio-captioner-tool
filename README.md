@@ -8,9 +8,17 @@
 
 给出**音频目录或清单、希望标什么、结果写到哪**就可以开始。Agent 根据需求准备每条音频的 Prompt 和本轮的 JSON Schema。已有标签集、示例或抽样范围也可以一并给它。
 
+## 为什么用 AGY
+
+Gemini 4 能直接听音频，适合转写、声音描述和事件标注。批量任务遇到 API 容量紧张、请求频繁报错时，可以通过官方 Antigravity CLI (`agy`) 使用订阅额度。Google AI Ultra 20× 档提供更高的 Antigravity 使用额度，网络稳定时可以并行处理多包音频。直接使用官方登录和 CLI，省去第三方反代和向中间服务转交登录凭据。额度和模型可用性见 [Google AI Ultra 权益](https://support.google.com/googleone/answer/16286513)。
+
+开发时也可以用同一套方法让 Gemini 辅助听测，比如听一条音频核对它有没有咳嗽、比较两段音频的背景声，或抽查一组标签。只处理几条时，可直接按 [完整音频标注教程](docs/agy-audio-caption-tutorial.md) 发一次请求。
+
 ## 工作原理
 
-外层 Agent 负责把你的需求整理成任务。`run.py` 把任务分包，每包启动一次非交互 `agy` 请求，并加载精简的 [`lean-read`](lean-read.md)。`read_file` 将本包音频交给模型，`finish` 用来产出符合 Schema 的结构化结果。Runner 核对返回字段和包内 ID，再映射回源 ID、写入 JSONL。重跑时按成功 ID 跳过；每批最多 5,000 条，批末清理本地会话状态。想手动跑一次或查看 AGY 事件，见 [完整音频标注教程](docs/agy-audio-caption-tutorial.md)。
+外层 Agent 把你的需求整理成每条音频的 Prompt 和本轮的 Schema。`run.py` 每包启动一次非交互 `agy` 请求，并加载专门做音频标注的 [`lean-read`](lean-read.md)。它关闭自定义配置继承并排除默认组件，显式声明两个工具：`read_file` 读取音频并交给 Gemini，`finish` 提交结构化结果。任务规则通过输入清单传入，所以同一套配置可以用于转写、事件标注和听测。
+
+Runner 按 Schema 和包内 ID 校验结果，再映射回源 ID、写入 JSONL。重跑时按成功 ID 跳过。每批最多 5,000 条，批末清理本地会话状态。
 
 ## 安装
 
