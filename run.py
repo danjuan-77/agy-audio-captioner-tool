@@ -8,9 +8,11 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
@@ -31,6 +33,9 @@ PROFILE_FILES = (
 )
 BATCH_SIZE = 5000
 PROGRESS_INTERVAL = 30
+USAGE_TIMEOUT = 30
+QUOTA_RESET_GRACE = 180
+WEEKLY_QUOTA_EXIT = 75
 
 
 class PackError(Exception):
@@ -38,6 +43,14 @@ class PackError(Exception):
 
 
 class StopRun(Exception):
+    pass
+
+
+class QuotaRejected(Exception):
+    pass
+
+
+class WeeklyQuotaExhausted(StopRun):
     pass
 
 
@@ -168,6 +181,55 @@ def stop_reason(message: str) -> str | None:
     return None
 
 
+def quota_reset(bucket: dict) -> float:
+    reset = datetime.fromisoformat(bucket["reset_time"].replace("Z", "+00:00"))
+    if reset.utcoffset() is None:
+        raise ValueError("missing reset time zone")
+    return reset.timestamp()
+
+
+def wait_for_quota(runner: Path, env: dict[str, str]) -> None:
+    try:
+        usage = subprocess.run(
+            ["agy", "usage", "--json"], cwd=runner, env=env, capture_output=True, text=True,
+            timeout=USAGE_TIMEOUT, check=True,
+        )
+        groups = json.loads(usage.stdout)["command"]["data"]["groups"]
+        gemini = [group for group in groups if group["name"] == "Gemini Models"]
+        if len(gemini) != 1:
+            raise ValueError("expected one Gemini Models group")
+        buckets = {bucket["id"]: bucket for bucket in gemini[0]["buckets"]}
+        weekly = buckets["gemini-weekly"]
+        weekly_left = weekly["remaining_fraction"]
+        if type(weekly_left) not in (int, float) or not 0 <= weekly_left <= 1:
+            raise ValueError("invalid weekly remaining fraction")
+        if weekly_left == 0:
+            try:
+                reset = datetime.fromtimestamp(quota_reset(weekly)).astimezone().isoformat(timespec="seconds")
+                when = f" after {reset}"
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                when = " when the weekly quota resets"
+            raise WeeklyQuotaExhausted(f"AGY weekly quota exhausted. Progress saved; rerun the same command{when}.")
+
+        five_hour = buckets["gemini-5h"]
+        five_hour_left = five_hour["remaining_fraction"]
+        if type(five_hour_left) not in (int, float) or not 0 <= five_hour_left <= 1:
+            raise ValueError("invalid five-hour remaining fraction")
+        if five_hour_left > 0:
+            raise StopRun("AGY rejected a request but usage shows quota left. Progress saved; rerun once AGY is available.")
+        resume_at = quota_reset(five_hour) + QUOTA_RESET_GRACE
+        resume = datetime.fromtimestamp(resume_at).astimezone().isoformat(timespec="seconds")
+    except (OSError, subprocess.SubprocessError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        raise StopRun("Could not read AGY usage or the quota reset time. Progress saved; rerun once usage is available.") from None
+
+    delay = resume_at - time.time()
+    if delay <= 0:
+        raise StopRun("AGY still reports an exhausted five-hour quota after its reset. Progress saved; rerun once quota is available.")
+    print(f"AGY five-hour quota exhausted. Queue paused until {resume} (reset + 3 minutes).", file=sys.stderr, flush=True)
+    time.sleep(delay)
+    print("AGY quota wait ended; resuming pending requests.", file=sys.stderr)
+
+
 def parse_pack(response: str, expected: set[str], validator: Draft202012Validator) -> dict:
     payload = json.loads(response)
     error = next(validator.iter_errors(payload), None)
@@ -227,6 +289,8 @@ def call_pack(
         if done.returncode or not isinstance(event, dict) or event.get("status") != "SUCCESS":
             message = str((event or {}).get("error", "")) if isinstance(event, dict) else ""
             reason = stop_reason(message + "\n" + done.stderr)
+            if reason == "quota":
+                raise QuotaRejected
             if reason:
                 raise StopRun(f"AGY stopped for {reason}. Resolve it and rerun the same command.")
             if "content safety" in message.lower() or "blocked by" in message.lower():
@@ -246,6 +310,7 @@ def label_batch(
     batch: list[Sample], args: argparse.Namespace, output: BinaryIO, login: Path, validator: Draft202012Validator,
 ) -> tuple[int, int]:
     stopped = threading.Event()
+    quota_hit = threading.Event()
     stop_errors = []
     write_lock = threading.Lock()
     counts = {"ok": 0, "failed": 0}
@@ -277,40 +342,50 @@ def label_batch(
         schema_path = runner / "schema.json"
         schema_path.write_text(json.dumps(validator.schema), encoding="utf-8")
 
-        def worker(pack: list[Sample]) -> None:
+        def worker(pack: list[Sample]) -> list[list[Sample]]:
             if stopped.is_set():
-                return
+                return []
+            if quota_hit.is_set():
+                return [pack]
             try:
                 save(call_pack(pack, args, runner, env, schema_path, validator))
-            except StopRun as error:
-                with write_lock:
-                    stop_errors.append(error)
-                    stopped.set()
-            except (OSError, UnicodeError) as error:
+            except QuotaRejected:
+                quota_hit.set()
+                return [pack]
+            except (StopRun, OSError, UnicodeError) as error:
                 with write_lock:
                     stop_errors.append(error)
                     stopped.set()
             except PackError as error:
                 if len(pack) == 1:
                     save([{"id": pack[0].id, "status": "failed", "error": str(error)}])
-                    return
+                    return []
                 print(f"Pack of {len(pack)} failed ({error}); trying singles", file=sys.stderr)
-                for sample in pack:
-                    if stopped.is_set():
-                        break
-                    worker([sample])
+                return [deferred for sample in pack for deferred in worker([sample])]
+            return []
 
-        packs = iter(batch[i:i + args.pack_size] for i in range(0, len(batch), args.pack_size))
+        packs = deque(batch[i:i + args.pack_size] for i in range(0, len(batch), args.pack_size))
+        deferred = []
         try:
             with ThreadPoolExecutor(max_workers=args.workers) as pool:
-                active = {pool.submit(worker, pack) for _, pack in zip(range(args.workers), packs)}
+                active = set()
                 try:
-                    while active:
+                    while packs or active or quota_hit.is_set():
+                        if not active:
+                            if stopped.is_set():
+                                break
+                            if quota_hit.is_set():
+                                wait_for_quota(runner, env)
+                                packs.extendleft(reversed(deferred))
+                                deferred.clear()
+                                quota_hit.clear()
+                        while packs and len(active) < args.workers and not stopped.is_set() and not quota_hit.is_set():
+                            active.add(pool.submit(worker, packs.popleft()))
                         done, active = wait(active, return_when=FIRST_COMPLETED)
                         for future in done:
-                            future.result()
-                        if not stopped.is_set():
-                            active.update(pool.submit(worker, pack) for _, pack in zip(done, packs))
+                            deferred.extend(future.result())
+                except StopRun as error:
+                    stop_errors.append(error)
                 except (KeyboardInterrupt, Exception):
                     stopped.set()
                     raise
@@ -381,6 +456,9 @@ def main() -> int:
     except KeyboardInterrupt:
         print("Interrupted. Rerun the same command to resume.", file=sys.stderr)
         return 130
+    except WeeklyQuotaExhausted as error:
+        print(error, file=sys.stderr)
+        return WEEKLY_QUOTA_EXIT
     except (StopRun, OSError, ValueError, SchemaError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 2

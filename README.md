@@ -55,4 +55,4 @@ python3 -m venv .venv
 
 先加 `--dry-run` 查看剩余量，再用 `--limit 5` 验一包。正式跑去掉限制。默认每包 5 条、8 个并发请求、300 秒超时，分别由 `--pack-size`、`--workers`、`--timeout` 调整。
 
-登录与权限、5,000 条切批、续跑和错误处理都在 [运行与排障](docs/operations.md)。
+五小时额度用完时，Runner 等到刷新后 3 分钟自动续跑。周额度用完时保存进度，以退出码 `75` 退出。详见 [额度处理、5,000 条切批和排障](docs/operations.md)。
