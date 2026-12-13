@@ -2,6 +2,8 @@
 
 用本机 Antigravity CLI（`agy`）批量标注音频。每行输入自带音频路径和 Prompt，一轮共用一份输出 Schema。示例生成音频转写和 caption，也可以换成 NV 标签等其他字段。
 
+想手动跑通一条、查看 AGY 事件，或把调用接进自己的脚本，可以从 [完整音频标注教程](docs/agy-audio-caption-tutorial.md) 开始。下面的快速上手使用仓库里的批跑工具。
+
 ## 五条快速上手
 
 环境需要 Python 3.10+、Git、可运行的 `agy` 和 AGY 的文件登录状态。以下命令从仓库根目录运行。
